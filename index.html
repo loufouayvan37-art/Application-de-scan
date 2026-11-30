@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lecteur de QR code simple</title>
+  <style>
+    :root {
+      --fond: #eceff2; --surface: #fff; --encre: #15202b; --douce: #5b6772;
+      --trait: #d3d9de; --accent: #0b7a68; --accent-texte: #fff; --danger: #b3261e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --fond: #111619; --surface: #1a2025; --encre: #e8edf0; --douce: #93a0aa;
+        --trait: #2c353c; --accent: #3cc3a8; --accent-texte: #06231d; --danger: #ff8a80;
+      }
+    }
+    * { box-sizing: border-box; }
+    html { color-scheme: light dark; }
+    body {
+      margin: 0; background: var(--fond); color: var(--encre);
+      font: 16px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    .page { max-width: 560px; margin: 0 auto; padding: 16px 16px 48px; }
+    h1 { font-size: 1.5rem; line-height: 1.2; margin: 0 0 4px; }
+    .sous-titre { margin: 0 0 16px; color: var(--douce); }
+
+    .viseur { position: relative; aspect-ratio: 1 / 1; background: #000; border-radius: 12px; overflow: hidden; }
+    .viseur video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .cadre {
+      position: absolute; inset: 18%; border-radius: 12px; border: 3px solid rgba(255,255,255,.9);
+      box-shadow: 0 0 0 100vmax rgba(0,0,0,.45);
+    }
+    .message, .confirmation {
+      position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+      flex-direction: column; gap: 6px; padding: 24px; text-align: center; color: #fff;
+    }
+    .message { background: rgba(0,0,0,.75); }
+    .confirmation { background: rgba(30,140,80,.92); }
+    .confirmation strong { font-size: 1.5rem; }
+    .confirmation span { font-family: ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; max-height: 45%; overflow: hidden; }
+    .viseur.attente .message, .viseur.erreur .message { display: flex; }
+    .viseur.ok .confirmation { display: flex; }
+
+    .statut { margin: 12px 0 0; text-align: center; font-weight: 600; color: var(--douce); }
+
+    .barre { display: flex; gap: 8px; margin: 20px 0 12px; align-items: center; flex-wrap: wrap; }
+    .barre h2 { font-size: 1.1rem; margin: 0 auto 0 0; }
+    button {
+      font: inherit; font-weight: 600; cursor: pointer; padding: 10px 16px; border-radius: 10px;
+      border: 1px solid var(--trait); background: var(--surface); color: var(--encre);
+    }
+    button:hover { border-color: var(--douce); }
+    button.principal { background: var(--accent); border-color: var(--accent); color: var(--accent-texte); }
+    button.danger { color: var(--danger); }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+    ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+    li { background: var(--surface); border: 1px solid var(--trait); border-radius: 10px; padding: 10px 12px; }
+    li time { display: block; color: var(--douce); font-size: .85rem; }
+    li .txt { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .95rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .vide { text-align: center; padding: 28px 16px; color: var(--douce); background: var(--surface); border: 1px dashed var(--trait); border-radius: 10px; }
+
+    .toast {
+      position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--encre);
+      color: var(--fond); padding: 10px 18px; border-radius: 999px; font-weight: 600;
+      opacity: 0; pointer-events: none; transition: opacity .2s; max-width: 90%; text-align: center;
+    }
+    .toast.visible { opacity: 1; }
+    @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <h1>Lecteur de QR code</h1>
+    <p class="sous-titre">Présentez un QR code devant la caméra : il est lu et enregistré automatiquement.</p>
+
+    <div class="viseur attente" id="viseur">
+      <video id="video" playsinline muted></video>
+      <div class="cadre"></div>
+      <div class="confirmation" aria-live="assertive">
+        <strong>QR code enregistré</strong>
+        <span id="confirmation-texte"></span>
+      </div>
+      <div class="message" id="message">Démarrage de la caméra…</div>
+    </div>
+    <p class="statut" id="statut">Prêt à scanner</p>
+    <p class="statut" id="info" style="font-weight:400;font-size:.85rem;margin-top:2px"></p>
+    <div class="barre" style="justify-content:center;margin:8px 0 0">
+      <button id="btn-image" type="button">Lire une image</button>
+      <input id="fichier" type="file" accept="image/*" hidden>
+    </div>
+
+    <div class="barre">
+      <h2>Historique (<span id="total">0</span>)</h2>
+      <button id="btn-envoyer" type="button" class="principal">Envoyer</button>
+      <button id="btn-effacer" type="button" class="danger">Effacer</button>
+    </div>
+
+    <ul id="liste"></ul>
+    <div class="vide" id="vide">Aucun QR code lu pour le moment.</div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+  <script>
+    // ---- Réglages ----
+    const CLE = "qr-simple-historique";
+    const MAX_ENTREES = 1000;
+    const DELAI_MEME_CODE_MS = 8000;      // un même code gardé devant la caméra n'est enregistré qu'une fois
+    const DELAI_ENTRE_LECTURES_MS = 1200; // pause minimale entre deux lectures
+    const DUREE_CONFIRMATION_MS = 1800;
+    const INTERVALLE_ANALYSE_MS = 100;
+
+    const video = document.getElementById("video");
+    const viseur = document.getElementById("viseur");
+    const message = document.getElementById("message");
+    const statut = document.getElementById("statut");
+    const info = document.getElementById("info");
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    let flux = null, actif = false, boucleId = 0, wakeLock = null, audioCtx = null;
+    let derniere = { texte: "", t: 0 };
+
+    // ---- Historique (navigateur) ----
+    function lire() {
+      try {
+        const l = JSON.parse(localStorage.getItem(CLE));
+        return Array.isArray(l) ? l : [];
+      } catch (e) { return []; }
+    }
+    function ecrire(l) {
+      try { localStorage.setItem(CLE, JSON.stringify(l)); } catch (e) {}
+    }
+    function ajouter(texte) {
+      const l = lire();
+      l.unshift({ texte: texte, date: new Date().toISOString() });
+      ecrire(l.slice(0, MAX_ENTREES));
+    }
+
+    function formaterDate(iso) {
+      return new Date(iso).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "medium" });
+    }
+
+    function afficherListe() {
+      const l = lire();
+      const ul = document.getElementById("liste");
+      ul.textContent = "";
+      document.getElementById("total").textContent = l.length;
+      document.getElementById("vide").hidden = l.length > 0;
+      document.getElementById("btn-envoyer").disabled = !l.length;
+      document.getElementById("btn-effacer").disabled = !l.length;
+      l.forEach(function (e) {
+        const li = document.createElement("li");
+        const t = document.createElement("time");
+        t.dateTime = e.date;
+        t.textContent = formaterDate(e.date);
+        const p = document.createElement("div");
+        p.className = "txt";
+        p.textContent = e.texte;
+        li.append(t, p);
+        ul.appendChild(li);
+      });
+    }
+
+    function toast(texte) {
+      let t = document.querySelector(".toast");
+      if (!t) {
+        t = document.createElement("div");
+        t.className = "toast";
+        t.setAttribute("role", "status");
+        document.body.appendChild(t);
+      }
+      t.textContent = texte;
+      t.classList.add("visible");
+      clearTimeout(toast.m);
+      toast.m = setTimeout(function () { t.classList.remove("visible"); }, 2500);
+    }
+
+    // ---- Caméra et lecture ----
+    function etat(classe, texte) {
+      viseur.classList.remove("erreur", "attente");
+      if (classe) viseur.classList.add(classe);
+      if (texte) message.textContent = texte;
+    }
+
+    async function demarrer() {
+      arreter();
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        etat("erreur", "Caméra indisponible. Ouvrez cette page en HTTPS.");
+        return;
+      }
+      etat("attente", "Démarrage de la caméra…");
+      try {
+        flux = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false
+        });
+        flux.getTracks().forEach(function (t) {
+          t.addEventListener("ended", function () {
+            if (flux) { etat("attente", "Caméra interrompue, reconnexion…"); setTimeout(demarrer, 2000); }
+          });
+        });
+        video.srcObject = flux;
+        await video.play();
+        try { await flux.getVideoTracks()[0].applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch (e) {}
+        if (typeof jsQR !== "function" && !detecteur) {
+          etat("erreur", "Module de lecture non chargé. Vérifiez la connexion internet puis rechargez la page.");
+          return;
+        }
+        etat(null);
+        info.textContent = "Analyse : " + (detecteur ? "détecteur du navigateur" : "jsQR") + " · " + video.videoWidth + "×" + video.videoHeight;
+        actif = true;
+        verrouillerEcran();
+        analyser(++boucleId);
+      } catch (e) {
+        etat("erreur", "Accès à la caméra refusé. Autorisez-la dans le navigateur puis rechargez la page.");
+      }
+    }
+
+    function arreter() {
+      actif = false;
+      const f = flux;
+      flux = null;
+      if (f) f.getTracks().forEach(function (t) { t.stop(); });
+    }
+
+    async function verrouillerEcran() {
+      try {
+        if ("wakeLock" in navigator && !wakeLock) {
+          wakeLock = await navigator.wakeLock.request("screen");
+          wakeLock.addEventListener("release", function () { wakeLock = null; });
+        }
+      } catch (e) { wakeLock = null; }
+    }
+
+    // Détecteur intégré au navigateur (Chrome Android, etc.) : plus fiable que jsQR quand il existe
+    let detecteur = null;
+    if ("BarcodeDetector" in window) {
+      BarcodeDetector.getSupportedFormats().then(function (f) {
+        if (f.indexOf("qr_code") !== -1) detecteur = new BarcodeDetector({ formats: ["qr_code"] });
+      }).catch(function () {});
+    }
+
+    async function decoder(source, largeurSource, hauteurSource, inversion) {
+      if (detecteur) {
+        try {
+          const r = await detecteur.detect(source);
+          if (r.length && r[0].rawValue) return r[0].rawValue;
+        } catch (e) {}
+      }
+      if (typeof jsQR === "function") {
+        const echelle = Math.min(1, 1000 / largeurSource);
+        canvas.width = Math.round(largeurSource * echelle);
+        canvas.height = Math.round(hauteurSource * echelle);
+        ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+        const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = jsQR(img.data, img.width, img.height, { inversionAttempts: inversion });
+        if (code && code.data) return code.data;
+      }
+      return null;
+    }
+
+    let compteImages = 0;
+    async function analyser(id) {
+      if (!actif || id !== boucleId) return;
+      try {
+        if (video.readyState >= 2 && video.videoWidth) {
+          compteImages++;
+          const texte = await decoder(video, video.videoWidth, video.videoHeight, compteImages % 6 === 0 ? "attemptBoth" : "dontInvert");
+          if (texte) lecture(texte);
+        }
+      } catch (e) { /* on continue à analyser */ }
+      setTimeout(function () { requestAnimationFrame(function () { analyser(id); }); }, INTERVALLE_ANALYSE_MS);
+    }
+
+    // Lecture d'un QR code à partir d'une photo ou d'une capture d'écran
+    document.getElementById("fichier").addEventListener("change", function (ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const url = URL.createObjectURL(f);
+      const img = new Image();
+      img.onload = async function () {
+        URL.revokeObjectURL(url);
+        const texte = await decoder(img, img.naturalWidth, img.naturalHeight, "attemptBoth");
+        ev.target.value = "";
+        if (texte) { derniere = { texte: texte, t: Date.now() }; ajouter(texte); afficherListe(); confirmer(texte); }
+        else toast("Aucun QR code trouvé dans l'image");
+      };
+      img.onerror = function () { toast("Image illisible"); };
+      img.src = url;
+    });
+    document.getElementById("btn-image").addEventListener("click", function () { document.getElementById("fichier").click(); });
+
+    function lecture(texte) {
+      const maintenant = Date.now();
+      if (maintenant - derniere.t < DELAI_ENTRE_LECTURES_MS) return;
+      if (texte === derniere.texte && maintenant - derniere.t < DELAI_MEME_CODE_MS) {
+        derniere.t = maintenant;
+        return;
+      }
+      derniere = { texte: texte, t: maintenant };
+      ajouter(texte);
+      afficherListe();
+      confirmer(texte);
+    }
+
+    function confirmer(texte) {
+      document.getElementById("confirmation-texte").textContent = texte.length > 120 ? texte.slice(0, 120) + "…" : texte;
+      viseur.classList.add("ok");
+      statut.textContent = "QR code enregistré";
+      bip();
+      if (navigator.vibrate) navigator.vibrate(80);
+      clearTimeout(confirmer.m);
+      confirmer.m = setTimeout(function () {
+        viseur.classList.remove("ok");
+        statut.textContent = "Prêt à scanner";
+      }, DUREE_CONFIRMATION_MS);
+    }
+
+    function bip() {
+      try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === "suspended") audioCtx.resume();
+        const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.frequency.value = 880;
+        g.gain.setValueAtTime(0.2, audioCtx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.25);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(); o.stop(audioCtx.currentTime + 0.25);
+      } catch (e) {}
+    }
+
+    // ---- Envoyer ----
+    function construireCsv(l) {
+      // Les cellules commençant par = + - @ sont neutralisées pour éviter l'exécution de formules dans Excel
+      const cellule = function (s) {
+        s = String(s);
+        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return '"' + s.replace(/"/g, '""') + '"';
+      };
+      const lignes = ["date,contenu"].concat(l.map(function (e) { return cellule(e.date) + "," + cellule(e.texte); }));
+      return "\ufeff" + lignes.join("\r\n");
+    }
+
+    function telecharger(fichier) {
+      const url = URL.createObjectURL(fichier);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fichier.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    }
+
+    async function envoyer() {
+      const l = lire();
+      if (!l.length) return;
+      const nom = "historique-qr-" + new Date().toISOString().slice(0, 10) + ".csv";
+      const fichier = new File([construireCsv(l)], nom, { type: "text/csv" });
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [fichier] })) {
+          await navigator.share({ files: [fichier], title: "Historique des QR codes" });
+          toast("Historique envoyé");
+          return;
+        }
+        if (navigator.share) {
+          const texte = l.map(function (e) { return formaterDate(e.date) + " : " + e.texte; }).join("\n");
+          await navigator.share({ title: "Historique des QR codes", text: texte });
+          toast("Historique envoyé");
+          return;
+        }
+      } catch (e) {
+        if (e && e.name === "AbortError") return; // l'utilisateur a fermé le menu de partage
+      }
+      telecharger(fichier);
+      toast("Fichier CSV téléchargé : envoyez-le par e-mail ou messagerie");
+    }
+
+    // ---- Effacer ----
+    function effacer() {
+      const n = lire().length;
+      if (!n) return;
+      if (confirm("Effacer les " + n + " QR codes de l'historique ? Cette action est définitive.")) {
+        ecrire([]);
+        afficherListe();
+        toast("Historique effacé");
+      }
+    }
+
+    document.getElementById("btn-envoyer").addEventListener("click", envoyer);
+    document.getElementById("btn-effacer").addEventListener("click", effacer);
+    document.addEventListener("click", function () { if (audioCtx && audioCtx.state === "suspended") audioCtx.resume(); }, { once: true });
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) arreter(); else demarrer();
+    });
+
+    afficherListe();
+    demarrer();
+  </script>
+</body>
+</html>
